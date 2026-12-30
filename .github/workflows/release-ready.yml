@@ -32,38 +32,33 @@ jobs:
           VER="${{ steps.get_version.outputs.VERSION }}"
           git archive --format=tar.gz -o cloc-$VER.tar.gz HEAD
 
-      - name: Get artifact url
-        id: get_artifact_url
+      # The executable comes from the latest successful run of release-staging.yml
+      # on this release branch, and only from a branch of this repository.
+      - name: Find staging run
+        id: get_staging_run
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RELEASE_BRANCH: ${{ github.head_ref }}
         run: |
-          ARTIFACT_COMMENT=$(gh pr view ${{ github.event.pull_request.number }} --json comments -q '
-            .comments 
-            | sort_by(.createdAt) 
-            | reverse 
-            | map(select(.body | contains("**Built executable artifact:**"))) 
-            | .[0].body
-          ')
-          if [ -z "$ARTIFACT_COMMENT" ]; then
-            echo "No matching comment found."
+          RUN_ID=$(gh api --method GET \
+            "repos/$GITHUB_REPOSITORY/actions/workflows/release-staging.yml/runs" \
+            -f branch="$RELEASE_BRANCH" -f event=pull_request -f status=success -f per_page=100 \
+            --jq '[.workflow_runs[] | select(.head_repository.full_name == .repository.full_name)]
+                  | max_by(.run_number) | .id // empty')
+          if [ -z "$RUN_ID" ]; then
+            echo "No successful staging run found for $RELEASE_BRANCH."
             exit 1
           fi
-          MATCHING_URLS=$(echo "$ARTIFACT_COMMENT" | grep -oP 'https:\/\/[^\s\)]+')
-          if [ -z "$MATCHING_URLS" ]; then
-            echo "No URL found in the comment."
-            exit 1
-          fi
-          ARTIFACT_URL=$(echo "$MATCHING_URLS" | head -n 1)
-          RUN_ID=$(echo "$ARTIFACT_URL" | grep -oP '/actions/runs/\K[0-9]+')
           echo "RUN_ID=$RUN_ID" >> $GITHUB_OUTPUT
-          echo "Artifact URL: $ARTIFACT_URL"
-      
+          echo "Staging run: $RUN_ID"
+
       - name: Download artifact
         uses: actions/download-artifact@v4
         with:
           name: cloc-${{ steps.get_version.outputs.VERSION }}-executable
           github-token: ${{ secrets.GITHUB_TOKEN }}
-          run-id: ${{ steps.get_artifact_url.outputs.RUN_ID }}
+          run-id: ${{ steps.get_staging_run.outputs.RUN_ID }}
+          path: staging-artifact
 
       - name: Prepare renamed release assets
         run: |
@@ -82,5 +77,5 @@ jobs:
             cloc-${{ steps.get_version.outputs.VERSION }}.tar.gz
             README.md
             cloc-${{ steps.get_version.outputs.VERSION }}.pl
-            cloc-${{ steps.get_version.outputs.VERSION }}.exe
+            staging-artifact/cloc-${{ steps.get_version.outputs.VERSION }}.exe
             release_notes-${{ steps.get_version.outputs.VERSION }}.txt
